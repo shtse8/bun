@@ -42,6 +42,9 @@
 #include <JavaScriptCore/ExceptionScope.h>
 #include <JavaScriptCore/FunctionConstructor.h>
 #include <JavaScriptCore/Heap.h>
+#include <JavaScriptCore/Integrity.h>
+#include <JavaScriptCore/MarkedBlock.h>
+#include <JavaScriptCore/PreciseAllocation.h>
 #include <JavaScriptCore/Identifier.h>
 #include <JavaScriptCore/InitializeThreading.h>
 #include <JavaScriptCore/IteratorOperations.h>
@@ -2414,6 +2417,40 @@ extern "C" napi_status napi_typeof(napi_env env, napi_value val,
 
     if (value.isCell()) {
         JSCell* cell = value.asCell();
+
+        // Validate that the cell pointer is a real GC-managed object.
+        // Native modules may accidentally pass garbage (e.g. a C string pointer)
+        // as napi_value, which would crash when we dereference the cell.
+        // This follows the same validation pattern as ConservativeRoots::genericAddPointer
+        // in heap/ConservativeRoots.cpp, which validates arbitrary stack pointers as
+        // potential GC roots. The first checks use only pointer-value arithmetic
+        // (no dereference); the MarkedBlock is only dereferenced after set.contains()
+        // confirms it is a known block.
+        if (!JSC::Integrity::isSanePointer(cell)) [[unlikely]]
+            return napi_set_last_error(env, napi_invalid_arg);
+        if (JSC::PreciseAllocation::isPreciseAllocation(cell)) {
+            // For precise (large) allocations, search the known allocations list.
+            // fromCell is pointer arithmetic only (no dereference). We only
+            // dereference the PreciseAllocation after confirming it is in the list.
+            auto* candidate = JSC::PreciseAllocation::fromCell(cell);
+            bool found = false;
+            for (auto* allocation : toJS(env)->vm().heap.objectSpace().preciseAllocations()) {
+                if (allocation == candidate) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) [[unlikely]]
+                return napi_set_last_error(env, napi_invalid_arg);
+        } else {
+            auto& blocks = toJS(env)->vm().heap.objectSpace().blocks();
+            auto* candidate = JSC::MarkedBlock::blockFor(cell);
+            if (blocks.filter().ruleOut(std::bit_cast<uintptr_t>(candidate))
+                || !JSC::MarkedBlock::isAtomAligned(cell)
+                || !blocks.set().contains(candidate)
+                || !JSC::isJSCellKind(candidate->handle().cellKind())) [[unlikely]]
+                return napi_set_last_error(env, napi_invalid_arg);
+        }
 
         switch (cell->type()) {
         case JSC::JSFunctionType:
