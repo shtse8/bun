@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 // https://github.com/oven-sh/bun/issues/27014
 // Bun.stripANSI() hangs on strings with control characters in 0x10-0x1F
 // that are not actual ANSI escape introducers (e.g. 0x16 SYN, 0x19 EM).
-test("stripANSI does not hang on non-escape control characters", () => {
+test("Bun.stripANSI does not hang on non-ANSI control characters", () => {
   // This input contains 0x16, 0x19, 0x13, 0x14 which are in the 0x10-0x1F
   // range but are NOT ANSI escape introducers.
   const s = "\u0016zo\u00BAd\u0019\u00E8\u00E0\u0013?\u00C1+\u0014d\u00D3\u00E9";
